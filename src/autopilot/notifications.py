@@ -30,8 +30,10 @@ def enqueue(store, key, event, body, *, test=False):
     if not store.get("telegram_chat") or (not test and event not in store.get("telegram_events")):
         return
     with store.db() as db:
-        db.execute("INSERT OR IGNORE INTO outbox(id, body, available) VALUES (?, ?, ?)",
-                   (f"{key}/{event}", body, time.time()))
+        identifier = f"{key}/{event}"
+        db.execute("""INSERT OR IGNORE INTO outbox(id, body, available)
+                      SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM delivered WHERE id=?)""",
+                   (identifier, body, time.time(), identifier))
 
 
 def drain(store, secrets, sender=send):
@@ -42,11 +44,13 @@ def drain(store, secrets, sender=send):
         if not acquired:
             return
         with store.db() as db:
+            db.execute("DELETE FROM delivered WHERE stamp < ?", (time.time() - 30 * 86400,))
             pending = list(db.execute("SELECT * FROM outbox WHERE available <= ? LIMIT 10", (time.time(),)))
         for row in pending:
             delivered = sender(token, chat, row["body"])
             with store.db() as db:
                 if delivered:
+                    db.execute("INSERT OR REPLACE INTO delivered VALUES (?, ?)", (row["id"], time.time()))
                     db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
                 else:
                     delay = min(3600, 20 * (2 ** min(row["attempts"], 8)))

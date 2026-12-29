@@ -1,5 +1,6 @@
 """A private persistent Chrome session and the verified public AUT sign-in form."""
 from contextlib import contextmanager
+import json
 import os
 from urllib.parse import urlsplit
 
@@ -63,9 +64,16 @@ def chrome(root):
     with exclusive(root / "chrome.lock") as acquired:
         if not acquired:
             raise ManualIntervention("The dedicated Chrome profile is in use")
+        profile = root / "chrome-profile"
+        preferences = profile / "Default" / "Preferences"
+        if not preferences.exists():
+            preferences.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            preferences.write_text(json.dumps({"profile": {"default_content_setting_values": {
+                "media_stream_mic": 2, "media_stream_camera": 2,
+            }}}), encoding="utf-8")
         with sync_playwright() as playwright:
             context = playwright.chromium.launch_persistent_context(
-                str(root / "chrome-profile"), channel="chrome", headless=False,
+                str(profile), channel="chrome", headless=False,
                 accept_downloads=False,
                 args=["--deny-permission-prompts", "--no-first-run", "--no-default-browser-check"],
                 timeout=20_000,
@@ -79,7 +87,7 @@ def chrome(root):
 
 
 def service_page(page, url):
-    response = page.goto(url, wait_until="domcontentloaded")
+    response = page.goto(url, wait_until="commit")
     if response is not None and response.status >= 400:
         raise ConnectionError(f"Service returned HTTP {response.status}")
 
@@ -134,10 +142,10 @@ def sign_in(page, secrets, expected_host, ready=None, original=None):
 
 def portal_entry(page):
     service_page(page, PORTAL_LOGIN)
-    sso = page.get_by_text(PORTAL_SSO, exact=True)
+    sso = page.get_by_role("button", name=PORTAL_SSO, exact=True)
     if sso.count() == 0:
         try:
-            sso.wait_for(timeout=5500)
+            sso.wait_for(timeout=25000)
         except BrowserTimeout:
             if host(page.url) not in (PORTAL, ACCOUNTS):
                 raise

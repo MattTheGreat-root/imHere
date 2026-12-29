@@ -15,7 +15,7 @@ DEFAULTS = {
     "enabled": False, "startup": True, "wake_minutes": 5, "early_minutes": 3,
     "retry_seconds": 30, "late_minutes": 30, "poll_seconds": 15,
     "auto_sleep": False, "sleep_threshold": 45, "idle_minutes": 10,
-    "sync_hours": 24, "semester_start": "", "semester_end": "", "portal": {},
+    "sync_hours": 0, "semester_start": "", "semester_end": "", "portal": {},
     "telegram_chat": "", "telegram_events": [],
 }
 PLATFORMS = ("lms.aut.ac.ir", "lmshome.aut.ac.ir")
@@ -72,6 +72,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS history (
                     seq INTEGER PRIMARY KEY, id TEXT, stamp TEXT, state TEXT, detail TEXT
                 );
+                CREATE TABLE IF NOT EXISTS delivered (id TEXT PRIMARY KEY, stamp REAL);
                 CREATE TABLE IF NOT EXISTS outbox (
                     id TEXT PRIMARY KEY, body TEXT, available REAL, attempts INTEGER DEFAULT 0
                 );

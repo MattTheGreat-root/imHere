@@ -11,8 +11,8 @@ import uuid
 
 from playwright.sync_api import Error as BrowserError
 
-from .adapters import ADAPTERS, StudentPortal, validate_mapping
-from .browser import CAS, ManualIntervention, chrome, exclusive, portal_entry, service_page
+from .adapters import ADAPTERS, REPORT_TABLE, StudentPortal, read_behestan_report
+from .browser import CAS, ManualIntervention, chrome, exclusive, portal_entry, service_page, trusted_url
 from .notifications import drain, enqueue, start_delivery
 from .power import platform, sleep_after_class
 from .schedule import TEHRAN
@@ -42,6 +42,10 @@ def network_available(domain):
 def refresh(store, secrets, browser=chrome):
     with browser(store.root) as context:
         courses = StudentPortal(secrets, store.get("portal")).discover(context.new_page())
+    return save_schedule(store, courses)
+
+
+def save_schedule(store, courses):
     changed, added = store.reconcile(courses)
     stamp = now_tehran()
     store.save(last_sync=stamp.isoformat())
@@ -233,7 +237,7 @@ def tick(store, secrets, integration, *, wake=False):
                 wake_matched = wake and abs((started - slot.wake_at(store.get("wake_minutes"))).total_seconds()) <= 90
                 integration.register(store, now, upcoming)
                 sleep_after_class(store, integration, now, next(iter(upcoming), None), started, wake_matched)
-        elif store.get("enabled") and store.get("portal").get("rows"):
+        elif store.get("enabled") and store.get("sync_hours") and store.get("portal").get("ready"):
             last = store.get("last_sync_attempt")
             if not last or started - datetime.fromisoformat(last) >= timedelta(hours=store.get("sync_hours")):
                 store.save(last_sync_attempt=started.isoformat())
@@ -252,35 +256,45 @@ def interactive(store, secrets, args):
     if args.action == "refresh":
         count = refresh(store, secrets)
         return f"Imported {count} scheduled class sessions."
-    if args.action in ("login", "record"):
+    if args.action in ("login", "portal-setup", "record"):
         with chrome(store.root) as context:
             page = context.pages[0] if context.pages else context.new_page()
-            if args.action == "login":
+            if args.action in ("login", "portal-setup"):
                 if args.value in PLATFORMS:
                     service_page(page, f"https://{args.value}/")
                 elif args.value == "accounts":
                     service_page(page, CAS)
                 else:
-                    page = portal_entry(page)
+                    try:
+                        page = portal_entry(page)
+                    except (BrowserError, ConnectionError):
+                        print("Open the portal in this Chrome window if it has not loaded.", flush=True)
                 while context.pages and not (store.root / "finish-setup").exists():
                     context.pages[-1].wait_for_timeout(250)
+                if args.action == "portal-setup":
+                    reports = [tab for tab in context.pages if tab.locator(REPORT_TABLE).count() == 1]
+                    if len(reports) != 1:
+                        raise ManualIntervention("Leave one weekly report open before selecting Finish Browser Setup.")
+                    count = save_schedule(store, read_behestan_report(reports[0]))
+                    return f"Imported {count} scheduled class sessions from the open Behestan report."
                 return "Local browser setup ended. Use Refresh Schedule or Dry Run to verify the signed-in service."
-            mapping = store.mappings().get(args.value, {})
-            mapping = validate_mapping(mapping)
-            hosts = {mapping["platform"], *mapping["workflow"]["classroom_hosts"]}
-            steps = record(context, mapping["course_url"], hosts, 300,
+            draft = store.get("recording_draft", {})
+            name = draft.get("platform")
+            if name not in PLATFORMS or draft.get("course") != args.value:
+                raise ValueError("Select an LMS and provide a stable course URL to record")
+            url = trusted_url(draft["course_url"], name)
+            hosts = {name, *draft.get("classroom_hosts", [])}
+            steps = record(context, url, hosts, 300,
                            finished=lambda: (store.root / "finish-setup").exists())
-            store.save(recorded_steps=steps)
+            store.save(recorded_workflow={**draft, "steps": steps})
             return f"Recorded {len(steps)} steps for review."
     if args.action == "discover":
-        saved = store.mappings().get(args.value)
-        if not saved:
-            raise ValueError("Discovery requires a saved LMS calibration")
-        config = store.get("lms_discovery", {}).get(saved["platform"])
-        if not config:
+        name = args.value
+        config = store.get("lms_discovery", {}).get(name)
+        if name not in PLATFORMS or not config:
             raise ValueError("Set a course-list URL and link selector in LMS discovery configuration")
         with chrome(store.root) as context:
-            items = ADAPTERS[saved["platform"]](saved, secrets).discover(context.new_page(), config)
+            items = ADAPTERS[name].discover(context.new_page(), config, secrets)
         store.save(discovered_courses=items)
         return f"Discovered {len(items)} courses for mapping review."
     if args.action in ("dry-run", "test-run"):
@@ -304,7 +318,7 @@ def interactive(store, secrets, args):
 def main():
     parser = argparse.ArgumentParser(prog="autopilot-worker")
     parser.add_argument("action", nargs="?", default="tick", choices=[
-        "tick", "deliver", "refresh", "record", "discover", "dry-run", "test-run", "register", "diagnostics",
+        "tick", "deliver", "refresh", "login", "portal-setup", "record", "discover", "dry-run", "test-run", "register", "diagnostics",
     ])
     parser.add_argument("value", nargs="?", default="")
     parser.add_argument("--wake", action="store_true")
@@ -331,7 +345,7 @@ def main():
             if args.action == "tick":
                 tick(store, secrets, platform(), wake=args.wake)
             else:
-                if args.action in ("login", "record"):
+                if args.action in ("login", "portal-setup", "record"):
                     (store.root / "finish-setup").unlink(missing_ok=True)
                 result = interactive(store, secrets, args)
                 print(result)

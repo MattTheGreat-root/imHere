@@ -42,6 +42,56 @@ def parse_rows(rows, columns, semester=""):
     return _course_rows(parsed)
 
 
+def parse_behestan_report(rows, semester):
+    """Read the exact times from the tooltips on AUT report 1857 class cells."""
+    if len(rows) < 2:
+        raise ValueError("The Behestan report contains no weekday rows")
+    meetings = []
+    for row in rows[1:]:
+        weekday = day_number(row[0]["text"])
+        for cell in row[1:]:
+            title = normalized(cell.get("title", ""))
+            if not title:
+                if normalized(cell["text"]):
+                    raise ValueError("A Behestan class cell is missing its metadata")
+                continue
+            fields = re.fullmatch(
+                r"نام درس\s*:\s*(.+?)\s+شماره درس\s*:\s*(.+?)\s+گروه\s*:\s*(.+?)"
+                r"\s+ساعت\s*:\s*(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})(?:\s+.*)?", title,
+            )
+            if not fields:
+                raise ValueError("A Behestan class cell has an unexpected metadata format")
+            name, code, group, first, second = fields.groups()
+            begin, end = sorted((clock_time(first), clock_time(second)))
+            meetings.append({
+                "name": name, "code": code, "group": group, "weekday": weekday,
+                "start": begin.strftime("%H:%M"), "end": end.strftime("%H:%M"),
+                "semester": semester, "instructor": "",
+            })
+    if not meetings:
+        raise ValueError("The Behestan report had no class metadata")
+    return _course_rows(meetings)
+
+
+REPORT_TABLE = 'table:has(> tbody > tr > td[title*="شماره درس"]):has(> tbody > tr > td:text-is("روز/ساعت"))'
+REPORT_TITLE = "برنامه هفتگی دانشجو"
+REPORT_CELL_DATA = """rows => rows.map(row => Array.from(row.cells,
+    c => ({text: c.innerText, span: c.colSpan, rowspan: c.rowSpan, title: c.title})))"""
+
+
+def read_behestan_report(page):
+    if page.evaluate("window.origin") != f"https://{PORTAL}":
+        raise ManualIntervention("The weekly report did not come from the AUT portal")
+    table = page.locator(REPORT_TABLE)
+    table.wait_for(state="visible", timeout=10_000)
+    if table.count() != 1:
+        raise ValueError("Expected one weekly report timetable")
+    label = normalized(page.locator("#np-id-1Table1_7").inner_text())
+    if not label.startswith(REPORT_TITLE):
+        raise ValueError("The report heading was not recognized")
+    return parse_behestan_report(table.locator(":scope > tbody > tr").evaluate_all(REPORT_CELL_DATA), label)
+
+
 def parse_grid(rows, semester=""):
     """Parse day-first merged cells using clock labels and header column spans."""
     if len(rows) < 2 or len(rows[0]) < 2:
@@ -92,7 +142,7 @@ class StudentPortal:
 
     def discover(self, page):
         config = self.configuration
-        if not config.get("rows") or not config.get("ready"):
+        if (not config.get("rows") and config.get("layout") != "behestan") or not config.get("ready"):
             raise ManualIntervention("Calibrate the signed-in portal schedule before refreshing")
         original = page
         page = self.entry(page)
@@ -109,10 +159,15 @@ class StudentPortal:
             raise ManualIntervention("Unexpected navigation while opening the portal schedule")
         for step in config.get("navigation", []):
             locate(page, target(step)).click()
+        if config.get("layout") == "behestan":
+            if config.get("report_popup"):
+                with page.expect_popup(timeout=20_000) as popup:
+                    locate(page, target(config["report_popup"])).click()
+                page = popup.value
+            return read_behestan_report(page)
         rows = locate(page, target(config["rows"]))
         rows.first.wait_for(state="visible")
-        cells = rows.evaluate_all("""rows => rows.map(row => Array.from(row.cells,
-            c => ({text: c.innerText, span: c.colSpan, rowspan: c.rowSpan})))""")
+        cells = rows.evaluate_all(REPORT_CELL_DATA)
         if any(c["rowspan"] != 1 for row in cells for c in row):
             raise ValueError("This schedule uses unsupported vertically merged cells")
         semester = normalized(locate(page, target(config["semester_target"])).inner_text()) \
@@ -164,10 +219,11 @@ class CalibratedLMS:
                 page.wait_for_url(lambda url: host(url) == ACCOUNTS, timeout=6500)
         sign_in(page, self.secrets, self.platform, ready)
 
-    def discover(self, page, config):
-        service_page(page, trusted_url(config["url"], self.platform))
+    @classmethod
+    def discover(cls, page, config, secrets):
+        service_page(page, trusted_url(config["url"], cls.platform))
         ready = locate(page, target(config["links"]))
-        sign_in(page, self.secrets, self.platform, ready.first)
+        sign_in(page, secrets, cls.platform, ready.first)
         records = ready.evaluate_all("""links => links.map(link => ({
             name: link.innerText.trim(), url: link.href
         }))""")
@@ -176,7 +232,7 @@ class CalibratedLMS:
             if not item["name"]:
                 continue
             try:
-                trusted_url(item["url"], self.platform)
+                trusted_url(item["url"], cls.platform)
             except ValueError:
                 continue
             matching.append(item)

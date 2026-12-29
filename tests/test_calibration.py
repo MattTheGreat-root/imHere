@@ -43,3 +43,18 @@ def test_workflow_validation_requires_connection_marker():
         trusted_url("https://lms.aut.ac.ir/?ticket=value", "lms.aut.ac.ir")
     with pytest.raises(ValueError):
         validate_mapping({"platform": "lms.aut.ac.ir", "course_url": "https://outside.invalid/"})
+
+
+def test_behestan_uses_exact_tooltip_times():
+    from autopilot.adapters import parse_behestan_report
+
+    [course] = parse_behestan_report([
+        [{"text": "روز/ساعت"}],
+        [{"text": "يك شنبه"}, {"text": " "}, {
+            "text": "درس ساختگی گروه: ۰۷\nامتحان ۱۱:۰۰-۱۰:۰۰",
+            "title": "نام درس : درس ساختگی شماره درس : ۸۰۷ گروه : ۰۷ ساعت : ۱۰:۴۵-۰۹:۱۵ تعداد ثبت نامي : ۱",
+        }],
+    ], "برنامه هفتگی دانشجو در نیمسال نمونه")
+    assert (course.weekday, course.code, course.group, course.start, course.end) == (
+        1, "807", "07", "09:15", "10:45",
+    )
