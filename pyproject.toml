@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aut-university-autopilot"
+version = "0.1.0"
+description = "Local AUT classroom scheduler"
+requires-python = ">=3.12"
+dependencies = [
+    "jdatetime>=5,<6",
+    "keyring>=25,<26",
+    "platformdirs>=4,<5",
+    "playwright>=1.50,<2",
+    "PySide6>=6.8,<7",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6"]
+
+[project.scripts]
+autopilot-worker = "autopilot.worker:main"
+
+[project.gui-scripts]
+autopilot = "autopilot.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
