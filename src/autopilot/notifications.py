@@ -1,0 +1,71 @@
+"""Durable optional Telegram outbox, delivered independently of the browser."""
+import json
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .browser import exclusive
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def send(token, chat, text):
+    if not token or not chat:
+        return False
+    body = json.dumps({"chat_id": chat, "text": text}, ensure_ascii=False).encode()
+    request = Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body,
+                      headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=5) as response:
+            return json.loads(response.read(16_384)).get("ok") is True
+    except (OSError, HTTPError, ValueError):
+        return False
+
+
+def enqueue(store, key, event, body, *, test=False):
+    if not store.get("telegram_chat") or (not test and event not in store.get("telegram_events")):
+        return
+    with store.db() as db:
+        db.execute("INSERT OR IGNORE INTO outbox(id, body, available) VALUES (?, ?, ?)",
+                   (f"{key}/{event}", body, time.time()))
+
+
+def drain(store, secrets, sender=send):
+    chat, token = store.get("telegram_chat"), secrets.get("telegram_token")
+    if not token or not chat:
+        return
+    with exclusive(store.root / "notifications.lock") as acquired:
+        if not acquired:
+            return
+        with store.db() as db:
+            pending = list(db.execute("SELECT * FROM outbox WHERE available <= ? LIMIT 10", (time.time(),)))
+        for row in pending:
+            delivered = sender(token, chat, row["body"])
+            with store.db() as db:
+                if delivered:
+                    db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
+                else:
+                    delay = min(3600, 20 * (2 ** min(row["attempts"], 8)))
+                    db.execute("UPDATE outbox SET attempts=attempts+1, available=? WHERE id=?",
+                               (time.time() + delay, row["id"]))
+
+
+def start_delivery(store, secrets):
+    stop = threading.Event()
+
+    def deliver():
+        while not stop.is_set():
+            try:
+                drain(store, secrets)
+            except Exception:
+                # Vault availability can change on resume. Delivery must never halt automation.
+                pass
+            stop.wait(10)
+
+    thread = threading.Thread(target=deliver, daemon=True)
+    thread.start()
+    return stop, thread
