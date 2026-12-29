@@ -57,3 +57,37 @@ def test_portal_sso_and_report_popup(tmp_path):
             }
             [meeting] = StudentPortal(Vault(), rules).discover(context.new_page())
             assert (meeting.code, meeting.start, meeting.end) == ("57", "09:45", "11:15")
+
+
+def test_recorder_and_replay_capture_a_reviewed_listen_only_action(tmp_path):
+    from autopilot.workflow import connected, record, replay, validate
+
+    url = "https://lms.aut.ac.ir/course-demo"
+    body = """<button id="listen-only" onclick="
+        document.getElementById('connected').hidden = false
+        ">Listen Only</button><div id="connected" hidden>Connected</div>"""
+    with sync_playwright() as playwright:
+        try:
+            context = playwright.chromium.launch_persistent_context(
+                str(tmp_path / "fake-profile"), channel="chrome", headless=True,
+            )
+        except BrowserError as error:
+            if "Distribution 'chrome' is not found" in str(error):
+                pytest.skip("Installed Google Chrome is required for this integration test")
+            raise
+        with context:
+            context.route(url, lambda route: route.fulfill(content_type="text/html", body=body))
+            page = context.pages[0]
+            page.on("load", lambda: page.get_by_role("button", name="Listen Only").click())
+            steps = record(context, url, {"lms.aut.ac.ir"}, 1)
+            assert steps == [{"action": "click", "target": {"selector": "#listen-only", "frames": []}}]
+        with playwright.chromium.launch_persistent_context(
+            str(tmp_path / "replay-profile"), channel="chrome", headless=True,
+        ) as context:
+            context.route(url, lambda route: route.fulfill(content_type="text/html", body=body))
+            page = context.pages[0]
+            page.goto(url)
+            workflow = validate({"steps": steps, "connected": {"selector": "#connected"}})
+            assert not connected(page, workflow, "lms.aut.ac.ir")
+            replay(page, workflow, "lms.aut.ac.ir")
+            assert connected(page, workflow, "lms.aut.ac.ir")
