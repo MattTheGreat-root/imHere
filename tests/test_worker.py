@@ -187,3 +187,17 @@ def test_back_to_back_classes_remain_separate_during_early_wake(tmp_path, monkey
     second = registered[0]
     assert second.course.key == "b"
     assert store.run(second.key) is None
+
+
+def test_course_only_mapping_leaves_the_course_open_without_joining(tmp_path):
+    store = Store(tmp_path)
+    store.save(enabled=True, early_minutes=0)
+    clock = Timeline()
+    fake = FakeAdapter(clock, clock.start)
+    slot = Slot(Course("a", "Demo", 0, "08:00", "09:00"), clock.start, clock.start + timedelta(seconds=5))
+    engine = Engine(store, None, now=clock.now, wait=clock.wait, browser=simulated_browser,
+                    network=lambda _: True, adapters={"lms.aut.ac.ir": lambda *args: fake})
+    assert engine.run(slot, {"platform": "lms.aut.ac.ir"}) == "Manual intervention required"
+    assert fake.joins == 0
+    assert clock.now() == slot.end
+    assert any(row["state"] == "Course open for manual joining" for row in store.history())

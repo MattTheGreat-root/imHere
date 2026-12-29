@@ -25,6 +25,8 @@ Each mapping contains `platform`, `course_url`, `ready`, and `workflow`. Use a s
 
 Record a workflow from the Configuration tab, add known classroom hosts before recording, then choose **Finish Browser Setup** and **Review Recording**. The recorder proposes clicks on elements with stable IDs and select-box choices. Add steps by hand when a control lacks a stable ID or when the workflow needs explicit waits or tab switches. Review identifiers and labels before saving or sharing. Authentication fields and form interactions are excluded. Course discovery requires a calibrated signed-in course-list URL and selector on each platform. Suggestions use normalized exact titles or course codes when available. Confirm the intended course before saving.
 
+A course mapping can be saved before its first live session. Without a recorded workflow, the worker opens the course on schedule for manual joining and closes its window at the end of the class.
+
 A workflow contains:
 
 - `classroom_hosts`, a list of exact HTTPS classroom hostnames observed during setup.

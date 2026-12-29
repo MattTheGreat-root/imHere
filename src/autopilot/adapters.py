@@ -1,13 +1,14 @@
 """AUT service adapters. Authenticated DOM rules are supplied by local calibration."""
 from hashlib import sha256
 import re
+from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as BrowserTimeout
 
 from .browser import ACCOUNTS, PORTAL, ManualIntervention, host, portal_entry, service_page, sign_in, trusted_url
 from .schedule import Course, clock_time, day_number, normalized
 from .storage import PLATFORMS
-from .workflow import connected, locate, replay, selector, target, validate, visible
+from .workflow import connected, locate, replay, target, validate, visible
 
 
 def _course_rows(rows):
@@ -182,7 +183,7 @@ class StudentPortal:
 
 def validate_mapping(mapping):
     if not isinstance(mapping, dict) or set(mapping) - {
-        "platform", "course_url", "login", "ready", "available", "workflow"
+        "platform", "course_url", "login", "ready", "available", "workflow", "course_tab"
     }:
         raise ValueError("Invalid course mapping fields")
     platform = mapping.get("platform")
@@ -190,9 +191,11 @@ def validate_mapping(mapping):
         raise ValueError("Select one of the two AUT LMS platforms")
     result = {
         "platform": platform, "course_url": trusted_url(mapping.get("course_url", ""), platform),
-        "ready": target(mapping.get("ready")), "workflow": validate(mapping.get("workflow")),
+        "ready": target(mapping.get("ready")),
     }
-    for field in ("login", "available"):
+    if mapping.get("workflow") is not None:
+        result["workflow"] = validate(mapping["workflow"])
+    for field in ("login", "available", "course_tab"):
         if mapping.get(field):
             result[field] = target(mapping[field])
     return result
@@ -208,16 +211,28 @@ class CalibratedLMS:
     def open_course(self, page):
         service_page(page, self.mapping["course_url"])
         ready = locate(page, self.mapping["ready"])
+        self.handle_service_redirect(page, ready)
         login = self.mapping.get("login")
         if host(page.url) == self.platform and login:
             try:
-                page.locator(f'{selector(login["selector"])} , {selector(self.mapping["ready"]["selector"])}').first.wait_for()
+                locate(page, login).or_(ready).first.wait_for()
             except BrowserTimeout:
                 pass
             if host(page.url) == self.platform and visible(page, login) and not visible(page, self.mapping["ready"]):
                 locate(page, login).click()
-                page.wait_for_url(lambda url: host(url) == ACCOUNTS, timeout=6500)
+                page.wait_for_url(lambda url: host(url) == ACCOUNTS, timeout=10000)
+        if host(page.url) == ACCOUNTS:
+            sign_in(page, self.secrets, self.platform)
+            if not visible(page, self.mapping["ready"]):
+                service_page(page, self.mapping["course_url"])
         sign_in(page, self.secrets, self.platform, ready)
+        if self.mapping.get("course_tab"):
+            tab = locate(page, self.mapping["course_tab"])
+            if tab.get_attribute("aria-expanded") != "true":
+                tab.click()
+
+    def handle_service_redirect(self, page, ready):
+        pass
 
     @classmethod
     def discover(cls, page, config, secrets):
@@ -255,6 +270,24 @@ class CalibratedLMS:
 
 class PrimaryLMS(CalibratedLMS):
     platform = PLATFORMS[0]
+    moodle = "courses.aut.ac.ir"
+
+    def handle_service_redirect(self, page, ready):
+        for _ in range(60):
+            if host(page.url) in (self.moodle, ACCOUNTS) or ready.is_visible():
+                break
+            page.wait_for_timeout(200)
+        if host(page.url) != self.moodle:
+            return
+        if urlsplit(page.url).path == "/login/index.php":
+            page.get_by_text("ورود با سامانه یکپارچه", exact=True).click()
+            page.wait_for_url(lambda url: host(url) in (ACCOUNTS, self.platform) or (
+                host(url) == self.moodle and urlsplit(url).path != "/login/index.php"
+            ), timeout=15000)
+            if host(page.url) == ACCOUNTS:
+                sign_in(page, self.secrets, (self.moodle, self.platform))
+        if host(page.url) == self.moodle:
+            service_page(page, self.mapping["course_url"])
 
 
 class HomeLMS(CalibratedLMS):

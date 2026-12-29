@@ -270,8 +270,11 @@ class Window(QMainWindow):
         if slot:
             remaining = max(0, round((slot.start - now).total_seconds() / 60))
             info = f"{slot.start:%A %d %B, %H:%M} Tehran time · in {remaining} minutes"
-            if slot.course.key not in self.store.mappings():
+            mapping = self.store.mappings().get(slot.course.key)
+            if not mapping:
                 info += " · LMS mapping required"
+            elif not mapping.get("workflow"):
+                info += " · Opens course for manual joining"
             self.next_info.setText(info)
         else:
             self.next_info.clear()
@@ -306,7 +309,9 @@ class Window(QMainWindow):
         self.mappings = self.store.mappings()
         populate(self.schedule_table, [
             (DAY_NAMES[c.weekday], c.name, c.start, c.end, c.group,
-             self.mappings.get(c.key, {}).get("platform"), "Mapped" if c.key in self.mappings else "Needs mapping")
+             self.mappings.get(c.key, {}).get("platform"),
+             "Join configured" if self.mappings.get(c.key, {}).get("workflow") else
+             "Opens course" if c.key in self.mappings else "Needs mapping")
             for c in self.course_rows
         ])
         selection = self.course_choice.currentData()
@@ -418,6 +423,8 @@ class Window(QMainWindow):
         key = self.selected_key(config)
         saved = self.mappings.get(key)
         template = saved or MAPPING_TEMPLATE
+        if "workflow" not in template:
+            template = {**template, "workflow": MAPPING_TEMPLATE["workflow"]}
         if recorded is not None:
             template = {
                 **template, "platform": recorded["platform"], "course_url": recorded["course_url"],
@@ -458,7 +465,7 @@ class Window(QMainWindow):
         name.addItems(PLATFORMS)
         name.setCurrentText(mapping["platform"])
         course_url = line(mapping["course_url"])
-        hosts = line(", ".join(mapping["workflow"]["classroom_hosts"]))
+        hosts = line(", ".join(mapping.get("workflow", {}).get("classroom_hosts", [])))
         form.addRow("LMS platform", name)
         form.addRow("Stable course URL", course_url)
         form.addRow("Classroom hosts, comma separated", hosts)

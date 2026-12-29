@@ -93,7 +93,8 @@ def service_page(page, url):
 
 
 def sign_in(page, secrets, expected_host, ready=None, original=None):
-    """Submit only the observed CAS form. The caller supplies a service-specific ready indicator."""
+    """Submit only the observed CAS form. Confirm a redirect to an expected service."""
+    expected_hosts = {expected_host} if isinstance(expected_host, str) else set(expected_host)
     if host(page.url) != ACCOUNTS and ready is not None:
         try:
             ready.wait_for(state="visible", timeout=3500)
@@ -128,7 +129,7 @@ def sign_in(page, secrets, expected_host, ready=None, original=None):
         for _ in range(45):
             if page.is_closed() and original is not None:
                 page = original
-            if host(page.url) == expected_host:
+            if host(page.url) in expected_hosts:
                 break
             page.wait_for_timeout(200)
         else:

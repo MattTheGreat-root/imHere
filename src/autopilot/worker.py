@@ -112,6 +112,7 @@ class Engine:
             emit("Manual intervention required", "Review this course's LMS mapping and workflow.")
             return "Manual intervention required"
 
+        open_only = "workflow" not in mapping and mapping["platform"] in ADAPTERS
         emit("Preparing")
         join_at = slot.start - timedelta(minutes=self.store.get("early_minutes"))
         deadline = min(slot.end, slot.start + timedelta(minutes=self.store.get("late_minutes")))
@@ -135,10 +136,25 @@ class Engine:
                     with self.browser(self.store.root) as context:
                         page = context.new_page()
                         emit("Authenticating")
-                        adapter.open_course(page)
-                        emit("Opening course")
+                        try:
+                            adapter.open_course(page)
+                        except ManualIntervention as error:
+                            if not open_only or dry:
+                                raise
+                            emit("Course open for manual sign-in", str(error))
+                        else:
+                            emit("Opening course")
+                        if open_only and not dry:
+                            emit("Course open for manual joining", "A classroom join workflow is still needed.")
+                            pause((slot.end - self.now()).total_seconds())
+                            if cancelled():
+                                emit("Cancelled")
+                                return "Cancelled"
+                            emit("Manual intervention required", "The scheduled course window ended.")
+                            return "Manual intervention required"
                         if dry:
-                            emit("Completed", "Dry run verified the course page and validated workflow configuration.")
+                            emit("Completed", "Dry run verified the course page. A join workflow is still needed."
+                                 if open_only else "Dry run verified the course page and workflow configuration.")
                             return "Completed"
                         while not adapter.available(page) and self.now() < (slot.end if ever_connected else deadline):
                             if cancelled():
