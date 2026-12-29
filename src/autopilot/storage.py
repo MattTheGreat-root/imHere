@@ -1,7 +1,7 @@
 """Local SQLite state. Each operation has an independent transaction."""
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ DEFAULTS = {
     "enabled": False, "startup": True, "wake_minutes": 5, "early_minutes": 3,
     "retry_seconds": 30, "late_minutes": 30, "poll_seconds": 15,
     "auto_sleep": False, "sleep_threshold": 45, "idle_minutes": 10,
-    "sync_hours": 0, "semester_start": "", "semester_end": "", "portal": {},
+    "sync_hours": 0, "portal": {},
     "telegram_chat": "", "telegram_events": [],
 }
 PLATFORMS = ("lms.aut.ac.ir", "lmshome.aut.ac.ir")
@@ -181,11 +181,8 @@ class Store:
             return [Override(**json.loads(row["value"])) for row in db.execute("SELECT value FROM overrides")]
 
     def slots(self, now: datetime):
-        start, end = self.get("semester_start"), self.get("semester_end")
-        if not start or not end:
-            return []
-        first = max(now.astimezone(TEHRAN).date(), parse_date(start))
-        return occurrences(self.courses(), first, parse_date(end), self.overrides())
+        first = now.astimezone(TEHRAN).date()
+        return occurrences(self.courses(), first, first + timedelta(weeks=4), self.overrides())
 
     def event(self, key, state, detail="", *, create=None):
         stamp = datetime.now(TEHRAN).isoformat(timespec="seconds")

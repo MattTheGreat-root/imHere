@@ -149,3 +149,41 @@ def test_sleep_policy_verifies_next_wake_and_idle_state(tmp_path):
     assert not sleep_after_class(store, integration, clock.start, next_slot, clock.start, False)
     assert sleep_after_class(store, integration, clock.start, next_slot, clock.start, True)
     assert integration.slept
+
+
+def test_back_to_back_classes_remain_separate_during_early_wake(tmp_path, monkeypatch):
+    from autopilot import worker
+
+    store = Store(tmp_path)
+    courses = [
+        Course("a", "First", 4, "13:30", "15:00"),
+        Course("b", "Second", 4, "15:00", "17:00"),
+    ]
+    store.reconcile(courses)
+    for course in courses:
+        store.map_course(course.key, {"platform": "demo"})
+    store.save(enabled=True)
+
+    clock = Timeline()
+    clock.current = datetime(2026, 12, 30, 14, 58, tzinfo=TEHRAN)
+    registered = []
+
+    class Integration:
+        @contextmanager
+        def keep_awake(self):
+            yield
+
+        def register(self, store, now, slots):
+            registered.extend(slots)
+
+    def complete_first(engine, slot, mapping):
+        engine.emit(slot, mapping, "Completed")
+        clock.current = slot.end
+        return "Completed"
+
+    monkeypatch.setattr(worker, "now_tehran", clock.now)
+    monkeypatch.setattr(worker.Engine, "run", complete_first)
+    worker.tick(store, None, Integration())
+    second = registered[0]
+    assert second.course.key == "b"
+    assert store.run(second.key) is None

@@ -219,11 +219,12 @@ def tick(store, secrets, integration, *, wake=False):
         ]
         mappings = store.mappings()
         if due:
-            slot, *overlaps = due
-            overlaps.extend(
-                other for other in slots if other not in due and started < other.start < slot.end
-                and store.run(other.key) is None
-            )
+            slot = due[0]
+            overlaps = [
+                other for other in slots
+                if other != slot and other.start < slot.end and slot.start < other.end
+                and (other in due or started < other.start and store.run(other.key) is None)
+            ]
             for other in overlaps:
                 engine.emit(other, mappings.get(other.course.key, {}), "Conflict",
                             "Another class has priority. Use the override controls to reschedule.")
@@ -231,7 +232,7 @@ def tick(store, secrets, integration, *, wake=False):
             with integration.keep_awake():
                 result = engine.run(slot, mappings.get(slot.course.key))
             now = now_tehran()
-            upcoming = [item for item in store.slots(now) if item.start > now
+            upcoming = [item for item in store.slots(now) if item.end > now
                         and item.course.key in mappings and store.run(item.key) is None]
             if result == "Completed":
                 wake_matched = wake and abs((started - slot.wake_at(store.get("wake_minutes"))).total_seconds()) <= 90

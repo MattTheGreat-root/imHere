@@ -75,6 +75,7 @@ class Window(QMainWindow):
         super().__init__()
         self.store, self.secrets = store, secrets
         self.process = None
+        self.registration_pending = False
         self.course_rows = []
         self.history_rows = []
         self.setWindowTitle("AUTopilot")
@@ -90,7 +91,9 @@ class Window(QMainWindow):
         self.tray.setToolTip("AUTopilot")
         menu = QMenu(self)
         menu.addAction("Open AUTopilot", self.showNormal)
-        menu.addAction("Pause or resume", self.toggle)
+        self.tray_automation = menu.addAction("Automatic joining")
+        self.tray_automation.setCheckable(True)
+        self.tray_automation.triggered.connect(self.set_automation)
         menu.addAction("Stop current session", self.stop_session)
         menu.addAction("Quit", QApplication.quit)
         self.tray.setContextMenu(menu)
@@ -139,13 +142,17 @@ class Window(QMainWindow):
         page = self.page("Dashboard")
         self.next_label = heading("No upcoming class")
         self.next_info = QLabel()
-        self.automation = QLabel()
+        self.automation = QPushButton()
+        self.automation.setCheckable(True)
+        self.automation.setAccessibleName("Automatic joining")
+        self.automation.clicked.connect(self.set_automation)
+        page.addWidget(self.automation)
         self.current = QLabel()
         self.recent = QLabel()
-        for widget in (self.next_label, self.next_info, self.automation, self.current, self.recent):
+        for widget in (self.next_label, self.next_info, self.current, self.recent):
             widget.setWordWrap(True)
             page.addWidget(widget)
-        self.actions(page, ("Pause or resume", self.toggle), ("Dry Run", lambda: self.command("dry-run")),
+        self.actions(page, ("Dry Run", lambda: self.command("dry-run")),
                      ("Test Run", self.test_run), ("Stop Current Session", self.stop_session))
         self.job_status = QLabel()
         self.job_status.setWordWrap(True)
@@ -214,7 +221,7 @@ class Window(QMainWindow):
         form = QFormLayout()
         self.settings_inputs = {}
         for key, caption in (
-            ("enabled", "Automatic scheduling"), ("startup", "Start worker at sign-in"),
+            ("startup", "Start worker at sign-in"),
             ("auto_sleep", "Allow eligible Windows wake sessions to return to sleep"),
         ):
             edit = QCheckBox()
@@ -235,10 +242,6 @@ class Window(QMainWindow):
                 spin.setSpecialValueText("Manual only")
             self.settings_inputs[key] = spin
             form.addRow(caption, spin)
-        for key, caption in (("semester_start", "Semester starts"), ("semester_end", "Semester ends")):
-            self.settings_inputs[key] = line(self.store.get(key))
-            self.settings_inputs[key].setPlaceholderText("Gregorian YYYY-MM-DD or Jalali YYYY/MM/DD")
-            form.addRow(caption, self.settings_inputs[key])
         page.addLayout(form)
         self.actions(page, ("Save and Register Scheduler", self.save_settings),
                      ("Power Diagnostics", lambda: self.command("diagnostics")))
@@ -266,10 +269,16 @@ class Window(QMainWindow):
         self.next_label.setText(slot.course.name if slot else "No upcoming class")
         if slot:
             remaining = max(0, round((slot.start - now).total_seconds() / 60))
-            self.next_info.setText(f"{slot.start:%A %d %B, %H:%M} Tehran time · in {remaining} minutes")
+            info = f"{slot.start:%A %d %B, %H:%M} Tehran time · in {remaining} minutes"
+            if slot.course.key not in self.store.mappings():
+                info += " · LMS mapping required"
+            self.next_info.setText(info)
         else:
             self.next_info.clear()
-        self.automation.setText("Automation enabled" if self.store.get("enabled") else "Automation paused")
+        enabled = self.store.get("enabled")
+        self.automation.setChecked(enabled)
+        self.automation.setText("Automatic joining: On" if enabled else "Automatic joining: Off")
+        self.tray_automation.setChecked(enabled)
         rows = self.store.history()
         current = self.active_run()
         self.current.setText(f"Current session · {current['course']} · {current['state']}" if current else "No active session")
@@ -507,30 +516,26 @@ class Window(QMainWindow):
         for key, widget in self.settings_inputs.items():
             if isinstance(widget, QCheckBox):
                 values[key] = widget.isChecked()
-            elif isinstance(widget, QSpinBox):
-                values[key] = widget.value()
             else:
-                values[key] = parse_date(widget.text()).isoformat() if widget.text().strip() else ""
+                values[key] = widget.value()
         if values["wake_minutes"] < values["early_minutes"]:
             raise ValueError("The wake buffer must be at least as long as the early join buffer.")
-        start, end = values["semester_start"], values["semester_end"]
-        if (values["enabled"] and not (start and end)) or bool(start) != bool(end) or (start and start > end):
-            raise ValueError("Set both semester dates in chronological order.")
         self.store.save(**values, telegram_events=[
             event for event, widget in self.notification_events.items() if widget.isChecked()
         ])
         self.refresh_views()
         self.command("register")
 
-    def toggle(self):
-        enabled = not self.store.get("enabled")
-        if enabled and not all(self.store.get(key) for key in ("semester_start", "semester_end")):
-            self.tabs.setCurrentIndex(4)
-            raise ValueError("Set the semester dates in Settings first.")
+    def set_automation(self, enabled):
         self.store.save(enabled=enabled)
-        self.settings_inputs["enabled"].setChecked(enabled)
         self.update_dashboard()
-        self.command("register")
+        self.registration_pending = True
+        self.register_if_idle()
+
+    def register_if_idle(self):
+        if self.registration_pending and self.process is None:
+            self.registration_pending = False
+            self.command("register")
 
     def stop_session(self):
         row = self.active_run()
@@ -588,10 +593,10 @@ class Window(QMainWindow):
         self.statusBar().showMessage(output.splitlines()[0], 10000)
         self.refresh_views()
         process.deleteLater()
-        if action in ("refresh", "portal-setup") and code == 0:
-            if self.store.get("enabled"):
-                self.command("register")
-        elif action == "diagnostics":
+        if action in ("refresh", "portal-setup") and code == 0 and self.store.get("enabled"):
+            self.registration_pending = True
+        self.register_if_idle()
+        if action == "diagnostics":
             dialog = QMessageBox(self)
             dialog.setWindowTitle("Power Diagnostics")
             dialog.setTextFormat(Qt.TextFormat.PlainText)

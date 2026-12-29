@@ -23,11 +23,11 @@ cd imHere
 ## First setup
 
 1. In **Configuration**, save your university credentials locally. Open the portal with **Test Portal Login** and complete any sign-in prompt in the dedicated Chrome window. Use **Finish Browser Setup** when done.
-2. Use **Import Open Report**, open the Behestan weekly report in Chrome, then select **Finish Browser Setup**. Review the imported schedule and set semester dates in **Settings**. AUTopilot reuses the saved timetable for the semester.
+2. Use **Import Open Report**, open the Behestan weekly report in Chrome, then select **Finish Browser Setup**. Review the imported schedule. AUTopilot repeats the saved weekly timetable until you replace it.
 3. Save each course mapping and record a classroom workflow as needed. Review the steps and confirm the in-class connection indicator.
 4. Run **Dry Run** to verify the course page and workflow configuration. Run **Test Run** when an actual classroom is available to verify joining and monitoring.
 5. Optionally configure Telegram and send a test. Select the desired notification events in **Settings**.
-6. Enable automatic scheduling and choose **Save and Register Scheduler**. Use **Power Diagnostics** on Windows and validate sleep and wake on the intended PC.
+6. Turn on **Automatic joining** on the Dashboard or in the tray menu. Use **Power Diagnostics** on Windows and validate sleep and wake on the intended PC.
 
 See the [calibration and deployment guide](docs/calibration.md) for the JSON fields, schedule layouts, and power limits.
 

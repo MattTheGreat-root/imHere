@@ -22,10 +22,12 @@ def test_reconciliation_and_schedule(tmp_path):
     assert store.reconcile([a, b]) == (False, [])
     store.map_course("a", {"platform": "lms.aut.ac.ir"})
     now = datetime(2025, 3, 22, 7, tzinfo=TEHRAN)
-    assert [s.course.key for s in store.slots(now)] == ["a", "b", "a", "b"]
+    assert [s.course.key for s in store.slots(now)][:4] == ["a", "b", "a", "b"]
+    assert store.slots(now)[4].start.date() == date(2025, 4, 5)
     store.set_override(Override("2025-03-22", "b"))
     store.set_override(Override("2025-03-29"))
-    [slot] = store.slots(now)
+    slot, following, *_ = store.slots(now)
+    assert following.start.date() == date(2025, 4, 5)
     assert slot.wake_at(5).hour == 8 and slot.wake_at(5).minute == 55
     assert sleep_due(now, slot, 5, 45)
     assert not sleep_due(slot.wake_at(5) - timedelta(minutes=45), slot, 5, 45)
@@ -49,3 +51,14 @@ def test_course_mapping_is_shared_across_weekly_meetings(tmp_path):
     store.map_course(a.key, {"platform": "lms.aut.ac.ir"})
     store.reconcile([a, b])
     assert store.mappings()[b.key] == store.mappings()[a.key]
+
+
+def test_imported_schedule_keeps_repeating_until_replaced(tmp_path):
+    store = Store(tmp_path)
+    now = datetime(2026, 12, 30, 8, tzinfo=TEHRAN)
+    store.reconcile([Course("a", "First", 4, "13:30", "15:00"),
+                     Course("b", "Second", 4, "15:00", "17:00")])
+    assert [slot.course.key for slot in store.slots(now)[:2]] == ["a", "b"]
+    assert [slot.course.key for slot in store.slots(now + timedelta(weeks=10))[:2]] == ["a", "b"]
+    store.reconcile([Course("c", "Replacement", 4, "10:00", "11:00")])
+    assert {slot.course.key for slot in store.slots(now)} == {"c"}
