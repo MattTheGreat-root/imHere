@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -125,12 +126,40 @@ class Store:
                 ON CONFLICT(id) DO UPDATE SET correction=excluded.correction
             """, (course.key, json.dumps(asdict(course), ensure_ascii=False)))
 
-    def mappings(self):
+    def saved_mappings(self):
         with self.db() as db:
             return {row["id"]: json.loads(row["value"]) for row in db.execute("SELECT * FROM mappings")}
 
+    @staticmethod
+    def mapping_key(course):
+        identity = (normalized(course.semester), normalized(course.code or course.name), normalized(course.group))
+        return f"course-{sha256(repr(identity).encode()).hexdigest()[:24]}"
+
+    def mapping_courses(self):
+        with self.db() as db:
+            rows = db.execute("SELECT COALESCE(imported, correction) AS data FROM courses WHERE active=1")
+            return [Course(**json.loads(row["data"])) for row in rows]
+
+    def mappings(self):
+        saved = self.saved_mappings()
+        result = {key: value for key, value in saved.items() if not key.startswith("course-")}
+        for course in self.mapping_courses():
+            shared = saved.get(self.mapping_key(course))
+            if course.key not in result and shared:
+                result[course.key] = shared
+        return result
+
     def map_course(self, key, mapping):
-        self.save_mappings({key: mapping})
+        courses = self.mapping_courses()
+        course = next((item for item in courses if item.key == key), None)
+        if course is None:
+            self.save_mappings({key: mapping})
+            return
+        shared = self.mapping_key(course)
+        related = [item.key for item in courses if self.mapping_key(item) == shared]
+        with self.db() as db:
+            db.executemany("DELETE FROM mappings WHERE id=?", [(item,) for item in related])
+            db.execute("REPLACE INTO mappings VALUES (?, ?)", (shared, json.dumps(mapping, ensure_ascii=False)))
 
     def save_mappings(self, mappings):
         rows = [(key, json.dumps(mapping, ensure_ascii=False)) for key, mapping in mappings.items()]

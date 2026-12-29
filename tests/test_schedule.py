@@ -32,9 +32,20 @@ def test_reconciliation_and_schedule(tmp_path):
     store.correct(Course("a", "Corrected", 0, "09:00", "10:00"))
     store.reconcile([b])
     assert store.courses() == [b]
-    assert store.mappings()["a"]["platform"] == "lms.aut.ac.ir"
+    assert store.saved_mappings()[Store.mapping_key(a)]["platform"] == "lms.aut.ac.ir"
     store.reconcile([a, b])
+    assert store.mappings()["a"]["platform"] == "lms.aut.ac.ir"
     assert any(c.name == "Corrected" for c in store.courses())
     assert suggestions(a, [{"name": "Different", "code": "12"}])
     with pytest.raises(ValueError):
         store.reconcile([a, a])
+
+
+def test_course_mapping_is_shared_across_weekly_meetings(tmp_path):
+    store = Store(tmp_path)
+    a = Course("sat", "Course", 0, "09:00", "10:00", code="121", group="02")
+    b = Course("mon", "Course", 2, "09:00", "10:00", code="121", group="02")
+    store.reconcile([a])
+    store.map_course(a.key, {"platform": "lms.aut.ac.ir"})
+    store.reconcile([a, b])
+    assert store.mappings()[b.key] == store.mappings()[a.key]

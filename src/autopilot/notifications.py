@@ -37,8 +37,11 @@ def enqueue(store, key, event, body, *, test=False):
 
 
 def drain(store, secrets, sender=send):
-    chat, token = store.get("telegram_chat"), secrets.get("telegram_token")
-    if not token or not chat:
+    chat = store.get("telegram_chat")
+    if not chat:
+        return
+    token = secrets.get("telegram_token")
+    if not token:
         return
     with exclusive(store.root / "notifications.lock") as acquired:
         if not acquired:
